@@ -158,28 +158,39 @@
       const submit=element('button','button','儲存本次回饋');submit.type='submit';const status=element('p','feedback-status','');status.setAttribute('role','status');form.append(grid,submit,status);form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;try{const current=JSON.parse(localStorage.getItem(FEEDBACK_KEY)||'[]');if(!Array.isArray(current))throw new Error('Invalid feedback storage');current.push({submittedAt:new Date().toISOString(),satisfaction:Number(rating.value),mostSatisfiedDimension:most.value||null,leastExpectedDimension:least.value||null});localStorage.setItem(FEEDBACK_KEY,JSON.stringify(current));status.textContent=`回饋已儲存；本瀏覽器目前保留 ${current.length} 筆。`;form.reset();}catch(error){status.textContent='回饋儲存失敗，請檢查瀏覽器本機儲存空間。';}});panel.append(form);return panel;
     }
     document.getElementById('editPreferences').addEventListener('click',()=>{window.location.href='survey.html';});
+    let feedbackInteracted = false;
+    resultsBox.addEventListener('input',()=>{feedbackInteracted=true;});
+    resultsBox.addEventListener('submit',()=>{feedbackInteracted=true;});
     async function init() {
       let preferences;
       try{const raw=localStorage.getItem(PREFERENCE_KEY);if(raw)preferences=JSON.parse(raw);}catch(error){statusBox.className='status error';statusBox.textContent='無法讀取本機問卷資料。請重新填寫問卷。';showError('問卷資料無法讀取','瀏覽器儲存資料格式錯誤或無法使用。');return;}
       if(!preferences){summaryText.textContent='尚未找到問卷資料。';statusBox.hidden=true;showError('尚未找到問卷資料','請先完成偏好問卷，再查看推薦結果。');return;}
       if(typeof candidates==='undefined'||!Array.isArray(candidates)){statusBox.className='status error';statusBox.textContent='候選資料檔未能載入。';showError('候選資料讀取失敗','請確認 data.js 已載入。');return;}
-      let ranking=localRanking(preferences);let response=null;let timer;
+      const localResults=localRanking(preferences);
+      let timer;
+      statusBox.className='status';
+      statusBox.textContent='本機推薦結果已完成；正在背景連接推薦服務……';
+      summaryText.textContent=`本次分析比較 ${candidates.length} 位候選資料，依六項原始重要度正規化權重計分並排序。`;
+      renderResults(localResults,preferences,null);
       try{
         const controller=new AbortController();timer=setTimeout(()=>controller.abort(),12000);
         const result=await fetch('/api/recommendations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(preferences),signal:controller.signal});
         if(!result.ok)throw new Error(`推薦服務回應 ${result.status}`);
-        response=await result.json();
+        const response=await result.json();
         if(!response.ok||!Array.isArray(response.ranking))throw new Error('推薦服務回傳格式不正確');
+        if(feedbackInteracted){
+          statusBox.textContent='伺服器分析已完成；已保留目前結果，避免中斷你的回饋。';
+          return;
+        }
         const byId=new Map(candidates.map(person=>[person.id,person]));
-        ranking=response.ranking.map(item=>({...item,person:byId.get(item.personId)||{},sourceStatus:item.sourceStatus||'demo'}));
+        const ranking=response.ranking.map(item=>({...item,person:byId.get(item.personId)||{},sourceStatus:item.sourceStatus||'demo'}));
         statusBox.className='status';statusBox.textContent=response.geminiEnabled?'已收到伺服器推薦結果；Gemini 已補充文字說明，計分仍使用原有規則。':'已收到伺服器推薦結果；目前使用本地規則式文字說明。';
         summaryText.textContent=response.summary||`本次分析比較 ${candidates.length} 位候選資料，依六項原始重要度正規化權重計分並排序。`;
+        renderResults(ranking,preferences,response);
       }catch(error){
-        const reason=error.name==='AbortError'?'推薦服務逾時（12 秒），已使用本地規則式結果。':`無法連接推薦服務（${error.message}），已使用本地規則式結果。`;
+        const reason=error.name==='AbortError'?'推薦服務逾時（12 秒）；已保留本機推薦結果。':`無法連接推薦服務（${error.message}）；已保留本機推薦結果。`;
         statusBox.className='status';statusBox.textContent=reason;
-        summaryText.textContent=`本次分析比較 ${candidates.length} 位候選資料，依六項原始重要度正規化權重計分並排序。伺服器不可用時已安全回退。`;
       }finally{clearTimeout(timer);}
-      renderResults(ranking,preferences,response);
     }
     init();
   })();
